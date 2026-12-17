@@ -78,3 +78,25 @@ def test_keychain_save_failure_does_not_claim_saved_or_change_provider(tmp_path)
         ui.configure({'provider':'openai','api_key':'synthetic-only'})
     assert ui.provider=='doubao'
     assert not ui.status()['credential_saved']
+
+
+def test_opening_console_and_manual_dial_do_not_read_ai_password(tmp_path, monkeypatch):
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+
+    class LockedAI(MemoryCredentials):
+        def get(self, provider):
+            pytest.fail('unexpected password read')
+
+    store = LockedAI()
+    store.set('doubao', 'test-only')
+    backend = {'port': 'fake', 'firmware': 1, 'phone_connected': True, 'manual_dial_supported': True}
+    calls = []
+
+    def rpc(payload):
+        calls.append(payload)
+        return backend if payload['op'] == 'status' else {}
+
+    ui = ConsoleController(tmp_path, lambda: ['fake'], rpc, store)
+    assert ui.status()['credential_saved']
+    ui.manual_start({'number': '5550100'})
+    assert calls[-1] == {'op': 'manual-start', 'number': '5550100', 'api_key': ''}

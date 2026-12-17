@@ -45,6 +45,25 @@ def test_console_missing_hardware_and_credentials_does_not_dial(tmp_path):
         controller.call({"number": "13812345678", "task": "测试", "max_seconds": 120})
 
 
+def test_local_transcript_visible_until_cloud_transcription_completes(tmp_path):
+    call_id = fixture_call(tmp_path)
+    folder = tmp_path / "calls" / call_id
+    result = json.loads((folder / "result.json").read_text())
+    result.update(mode="manual", transcription_state="partial")
+    (folder / "result.json").write_text(json.dumps(result))
+    (folder / "live-transcripts.jsonl").write_text(json.dumps({"role": "local", "text": "本地", "seconds": 0}))
+    controller = ConsoleController(tmp_path, lambda: [], lambda _: None)
+    detail = controller.call_detail(call_id)
+    assert detail["transcript_source"] == "live-transcripts.jsonl"
+    assert detail["transcripts"][0]["text"] == "本地"
+    result["transcription_state"] = "completed"
+    (folder / "result.json").write_text(json.dumps(result))
+    detail = controller.call_detail(call_id)
+    assert detail["transcript_source"] == "transcripts.jsonl"
+    assert detail["transcripts"][0]["text"] == "你好"
+    assert "live-transcripts.jsonl" in detail["files"]
+
+
 def test_preferences_never_store_or_return_api_key(tmp_path):
     controller = ConsoleController(root=tmp_path, ports_fn=lambda: [], rpc_call=lambda _: None)
     controller.configure({"api_key": "test-only-private-key", "voice_id": "S_test_ivan", "voice_name": "ivan"})
@@ -164,3 +183,76 @@ def test_stale_firmware_prevents_call(tmp_path):
     controller.verified_voice = controller.voice_id
     assert not controller.status()['firmware_ready']
     assert not controller.status()['ready']
+
+
+def test_manual_mode_does_not_require_a_realtime_model_or_change_voice(tmp_path, monkeypatch):
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    requests = []
+    port = '/dev/cu.test'
+    backend = {'port': port, 'firmware': 1, 'phone_connected': True,
+               'manual_dial_supported': True, 'manual': {'state': 'idle', 'armed': False}}
+
+    def rpc(payload):
+        requests.append(payload)
+        return backend if payload['op'] == 'status' else {'state': 'dialing'}
+
+    console = ConsoleController(root=tmp_path, ports_fn=lambda: [port], rpc_call=rpc)
+    for payload in ({}, {'number': '55501\nhangup'}, {'number': '12'}):
+        with pytest.raises(ValueError):
+            console.manual_start(payload)
+    assert not requests
+    console.manual_start({'number': '5550100'})
+    assert requests[-1] == {'op': 'manual-start', 'number': '5550100', 'api_key': ''}
+    console.manual_start({'number': '+15550100', 'api_key': 'one-time'})
+    assert requests[-1] == {'op': 'manual-start', 'number': '+15550100', 'api_key': 'one-time'}
+    assert not console.status()['manual_key_available']
+    console.manual_key({'api_key': 'test-only'})
+    assert console.provider == 'doubao' and not console.api_key
+    console.manual_start({'number': '5550100'})
+    assert requests[-1] == {'op': 'manual-start', 'number': '5550100', 'api_key': 'test-only'}
+    assert set(p['op'] for p in requests) == {'manual-start', 'status'}
+    backend['manual'] = {'state': 'dialing', 'armed': True}
+    status = console.status()
+    assert status['busy'] and status['manual_key_available'] and not status['ready']
+    assert 'test-only' not in json.dumps(status) and not console.preferences.exists()
+    with pytest.raises(RuntimeError, match='通话'):
+        console.configure({})
+    with pytest.raises(RuntimeError, match='忙'):
+        console.manual_start({'number': '5550100'})
+
+
+def test_manual_offline_retry_and_detail_without_device(tmp_path, monkeypatch):
+    import time
+
+    call_id = str(uuid.uuid4())
+    path = tmp_path / 'calls' / call_id
+    path.mkdir(parents=True)
+    result = {'id': call_id, 'mode': 'manual', 'state': 'completed', 'call_state': 'completed',
+              'transcription_state': 'missing_key'}
+    (path / 'result.json').write_text(json.dumps(result))
+    (path / 'local.wav').write_bytes(b'fixture')
+    console = ConsoleController(root=tmp_path, ports_fn=lambda: [], rpc_call=lambda _: None)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    with pytest.raises(RuntimeError, match='Key'):
+        console.manual_retry({'id': call_id})
+    console.manual_key({'api_key': 'test-only'})
+
+    def fake_transcribe(folder, key):
+        assert key == 'test-only' and folder == path
+        (folder / 'transcripts.jsonl').write_text('{"role":"local","text":"你好"}\n' * 501)
+        return {'transcription_state': 'completed'}
+
+    monkeypatch.setattr('phone_bridge.manual.transcribe_manual', fake_transcribe)
+    console.manual_retry({'id': call_id})
+    for _ in range(100):
+        if console.calls()[0]['transcription_state'] == 'completed':
+            break
+        time.sleep(0.01)
+    detail = console.call_detail(call_id)
+    assert detail['result']['transcription_state'] == 'completed'
+    assert len(detail['transcripts']) == 501 and 'local.wav' in detail['files']
+    assert not detail['summary']
+    with pytest.raises(ValueError):
+        console.manual_retry({'id': call_id})
+    with pytest.raises(ValueError):
+        console.manual_retry({'id': fixture_call(tmp_path)})

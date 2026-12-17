@@ -1,18 +1,60 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI 电话控制台</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电话控制台</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body><main>
-<header><div><div class="eyebrow">ESP32 · iPhone · AI 实时语音</div><h1>AI 电话控制台<span class="badge">本机</span></h1><p>连接你的手机，让 AI 完成沟通。每次通话，都有记录可回看。</p></div><div class="top-status" id="topStatus">正在读取状态…</div></header>
+<header><div><div class="eyebrow">ESP32 · iPhone · Mac</div><h1>电话控制台<span class="badge">本机</span></h1>
+<div class="mode-switch" role="group" aria-label="通话模式">
+  <button id="aiMode" type="button" aria-pressed="true">AI 外呼</button>
+  <button id="manualMode" type="button" aria-pressed="false">人工通话</button>
+</div></div><div class="top-status" id="topStatus">正在读取状态…</div></header>
 <div id="notice" role="status" class="notice hidden"></div>
 <div class="workspace"><section class="card setup"><div class="section-head"><div><span class="step">01</span><h2>连接与检测</h2></div><span class="subtle">不会拨号</span></div>
-<div class="checks"><div class="check" id="usbCheck"></div><div class="check" id="firmwareCheck"></div><div class="check" id="phoneCheck"></div><div class="check" id="apiCheck"></div></div>
+<div class="checks"><div class="check" id="usbCheck"></div><div class="check" id="firmwareCheck"></div><div class="check" id="phoneCheck"></div><div class="check ai-only" id="apiCheck"></div></div>
+<div class="ai-only">
 <label for="provider">对话渠道</label><select id="provider"><option value="doubao">豆包 O2</option><option value="openai">OpenAI Realtime</option></select>
 <label for="apiKey"><span id="apiKeyLabel">豆包语音 API Key</span> <span class="subtle" id="keyStatus">尚未保存</span></label><input id="apiKey" type="password" autocomplete="off" placeholder="输入一次并保存，之后可留空" maxlength="512"><button type="button" id="saveKey" class="secondary full">保存此渠道的 Key</button><p class="hint" id="keyHint">Key 保存在 macOS 钥匙串。各渠道独立保存，关闭页面或重启后仍可使用。</p>
 <div id="voiceControls"><label for="voice">通话音色</label><select id="voice"><option value="zh_female_vv_jupiter_bigtts">默认女声 · VV</option><option value="zh_male_yunzhou_jupiter_bigtts">云舟 · 男声</option><option value="custom">自定义音色</option></select>
 <div id="customVoice" class="hidden"><label for="voiceName">音色名称</label><input id="voiceName" placeholder="例如：我的音色" maxlength="80"><label for="voiceId">音色 ID</label><input id="voiceId" placeholder="填写控制台中的音色 ID" maxlength="128"></div></div><p id="openaiVoiceInfo" class="hint hidden">OpenAI 使用当前配置的默认音色。自定义豆包音色需要你自己的音色授权。</p>
+</div>
 <div id="portWrap" class="hidden"><label for="port">已连接设备</label><select id="port"></select></div>
-<button id="connect" class="secondary full">连接设备并检测渠道</button><p class="hint" id="connectHint">板子通过 USB-C 接电脑；iPhone 蓝牙连接 ESP32 Phone Bridge。</p>
+<div class="ai-only"><button id="connect" class="secondary full">连接设备并检测渠道</button><p class="hint" id="connectHint">板子通过 USB-C 接电脑；iPhone 蓝牙连接 ESP32 Phone Bridge。</p></div>
+<div class="manual-only">
+  <div class="device-title"><h3>Mac 耳麦</h3><button id="manualDevices" class="text-button" type="button">刷新耳麦</button></div>
+  <p class="hint">请核对下方设备名称。在 Mac「系统设置 → 声音」中选择输入和输出设备后刷新。首次使用时请允许访问麦克风。</p>
+  <div class="check" id="micCheck"></div><div class="check" id="outputCheck"></div>
+  <p id="manualDeviceError" class="hint hidden" role="status"></p>
+  <label for="manualKey">OpenAI API Key <span class="subtle" id="manualKeyStatus">可选</span></label>
+  <input id="manualKey" type="password" autocomplete="off" maxlength="512" placeholder="输入后仅本次使用，或保存以便复用">
+  <button type="button" id="manualSaveKey" class="secondary full" disabled>保存到 macOS 钥匙串</button>
+  <p class="hint">本地实时转写无需 Key。未配置时，录音和识别到的文字仅保存在 Mac。配置后，挂断时会将双方录音上传至 OpenAI 转写。此 Key 与 AI 外呼共用。</p>
+</div>
 </section>
-<section class="card dial"><div class="section-head"><div><span class="step">02</span><h2>发起通话</h2></div><span class="subtle">点击开始才拨号</span></div>
+<section class="card dial manual-only">
+  <div class="section-head"><div><span class="step">02</span><h2>人工外呼</h2></div><span class="subtle">Mac 耳麦 · iPhone 线路</span></div>
+  <p class="manual-guide">用 USB-C 将 ESP32 接到 Mac，iPhone 通过蓝牙连接 ESP32 Phone Bridge。点击「人工呼出」后，电脑会检查设备并通过 iPhone 拨出，你用 Mac 耳麦和对方交谈。</p>
+  <label for="manualNumber">对方电话号码</label>
+  <input id="manualNumber" type="tel" autocomplete="off" placeholder="输入完整电话号码" aria-describedby="manualNumberHint" required>
+  <p id="manualNumberHint" class="hint">请输入 3–30 位数字，国际号码可在开头加 +。</p>
+  <p class="manual-guide">接通后自动分轨录音。请在呼出前征得对方对录音和转写的同意。</p>
+  <div class="actions">
+    <button type="button" id="manualStart" class="primary" disabled>人工呼出</button>
+    <button type="button" id="manualHangup" class="danger" disabled>挂断</button>
+  </div>
+  <div class="progress-box" id="manualProgress">
+    <div class="section-head"><h3 id="manualStatus" role="status">尚未呼出</h3><span id="manualTimer" class="timer">—</span></div>
+    <p id="manualHint">通话时请在 iPhone 的「音频」里选择 ESP32 Phone Bridge。</p>
+    <div id="manualEvidence" class="evidence"></div>
+  </div>
+  <section class="live-box">
+    <div class="section-head">
+      <div><h3>实时对话</h3><span class="state-pill" id="manualPrivacy">本地识别</span></div>
+      <button type="button" id="manualFollowLive" class="text-button">已跟随最新</button>
+    </div>
+    <p id="manualLiveStatus" class="hint" role="status">正在检查本地转写状态…</p>
+    <div id="manualLiveTranscript" class="live-transcript" role="log" aria-label="人工通话实时对话" aria-live="polite" aria-relevant="additions text" tabindex="0"></div>
+    <p class="source-note">显示最近 60 条，识别中的文字可能修正。也可以在 iPhone 上挂断，录音和转写见下方记录。</p>
+  </section>
+</section>
+<section class="card dial ai-only"><div class="section-head"><div><span class="step">02</span><h2>发起通话</h2></div><span class="subtle">点击开始才拨号</span></div>
 <form id="callForm"><label for="savedNumber">常用号码</label><select id="savedNumber"><option value="" selected>手动输入号码</option></select>
 <label for="number">电话号码</label><input id="number" type="tel" autocomplete="tel" value="" placeholder="填写你获准联系的完整号码" maxlength="31" required><p class="hint">公开版不预置私人号码，请自行填写。</p>
 <div class="demo-case"><div><div class="demo-eyebrow">沟通案例</div><h3>猎头顾问 · 候选人初聊</h3><p>亲切、有交流感 · 了解求职意向与岗位偏好</p></div><button type="button" id="headhunterDemo" class="secondary">填入案例</button><p class="demo-note">填入后可继续编辑，仅替换下方沟通内容。</p></div>
@@ -23,5 +65,5 @@
 <div class="live-box"><div class="section-head"><h3>实时对话</h3><button type="button" id="followLive" class="text-button">已跟随最新</button></div><p id="liveStatus" class="subtle">接通后显示双方文字 · 通话中约每秒更新</p><div id="liveTranscript" class="live-transcript" role="log" aria-label="双方实时对话" aria-live="polite" aria-relevant="additions text"><p class="empty">等待通话接通…</p></div><p class="source-note">识别中的文字可能修正；AI 文字是生成内容，可能先于播放，打断后可能未完整播出。显示最近 60 条。</p></div>
 </section></div>
 <section class="card results"><div class="section-head"><div><span class="step">03</span><h2>通话记录与结果</h2></div><button id="refresh" class="text-button">刷新记录 ↻</button></div><div class="results-grid"><nav id="history" aria-label="通话历史"><p class="empty">正在读取记录…</p></nav><article id="detail"><div class="empty large"><span>每次沟通，都留下可回看的结果</span><p>从左侧选择一次通话，查看录音、转写与总结。</p></div></article></div></section>
-<footer>数据保存在这台电脑 · 总结可能有转写误差，重要信息请对照录音核实</footer>
+<footer>录音保存在这台电脑 · 转写可能有误，重要信息请对照录音核实</footer>
 </main></body></html>

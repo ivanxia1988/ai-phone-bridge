@@ -115,7 +115,7 @@ def test_console_reads_large_unicode_live_snapshot():
         asyncio.run(scenario(root))
 
 
-def test_frontend_updates_rows_safely_and_keeps_scroll_position():
+def run_console_script(checks):
     node = shutil.which('node')
     if not node:
         pytest.skip('Node is needed for frontend checks')
@@ -128,6 +128,14 @@ const field=id=>{if(!fields.has(id))fields.set(id,element());return fields.get(i
 const context={document:{getElementById:field,createElement:element},fetch(){return new Promise(()=>{})},setTimeout(){}};
 vm.createContext(context);vm.runInContext(fs.readFileSync('phone_bridge/web/app.js','utf8'),context);
 const run=(text)=>vm.runInContext(text,context);
+'''
+    result = subprocess.run([node, '-'], input=script + checks, text=True,
+                            cwd=Path(__file__).resolve().parent.parent, capture_output=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_frontend_updates_rows_safely_and_keeps_scroll_position():
+    run_console_script(r'''
 run(`renderLive({id:'call1',state:'talking',live_transcripts:[{role:'remote',item_id:'q1',text:'临时',seconds:1,final:false}]})`);
 assert.equal(field('liveTranscript').children.length,1);
 assert.equal(field('liveTranscript').children[0].children[1].textContent,'临时');
@@ -146,6 +154,51 @@ field('followLive').onclick();assert.equal(field('liveTranscript').scrollTop,600
 run(`renderLive({id:'call2',state:'talking',live_transcripts:[]})`);
 assert.equal(field('liveTranscript').children.length,1);
 assert.match(field('liveTranscript').children[0].textContent,/等待/,'new call clears old text');
-'''
-    result = subprocess.run([node,'-'],input=script,text=True,cwd=Path(__file__).resolve().parent.parent,capture_output=True)
-    assert result.returncode == 0, result.stderr
+''')
+
+
+def test_frontend_manual_live_rows_are_local_and_isolated_from_ai():
+    run_console_script(r'''
+const root=field('manualLiveTranscript'), status=field('manualLiveStatus'), follow=field('manualFollowLive');
+let jumps=0;
+field('manualStart').scrollIntoView=()=>jumps++;
+const show=(call,state='talking',cloud=false)=>context.renderManualLive({
+  manual_live_available:true,manual_live_engine:'本地中文',current_call:call
+},state,cloud);
+const call={mode:'manual',id:'m1',live_state:'listening',live_transcripts:[
+  {role:'local',item_id:'1',seconds:1,text:'临时',final:false},
+  {role:'remote',item_id:'1',seconds:2,text:'对方说话',final:true}
+]};
+show(call);
+assert.equal(root.children.length,2);
+const local=root.children[0];
+assert.equal(local.children[0].children[0].textContent,'我');
+assert.equal(root.children[1].children[0].children[0].textContent,'对方');
+assert.match(field('manualPrivacy').textContent,/本地转写.*不上传/);
+assert.match(local.children[2].textContent,/识别中/);
+root.scrollTop=12;root.onscroll();
+call.live_transcripts[0].text='<img src=x>';call.live_transcripts[0].final=true;
+call.live_transcripts[0].seconds=0;
+show(call);
+assert.equal(jumps,1,'scroll to the captions only on connect');
+assert.equal(local.children[0].children[1].textContent,'00:00');
+assert.equal(root.children[0],local,'reuse the same row for corrected text');
+assert.equal(local.children[1].textContent,'<img src=x>');
+assert.equal(local.children[2].textContent,'');
+assert.equal(root.scrollTop,12);
+follow.onclick();assert.equal(root.scrollTop,600);
+assert.equal(field('liveTranscript').children.length,0,'AI transcript remains untouched');
+show(call,'disconnected');assert.match(status.textContent,/中断/);
+show({...call,live_state:'partial',live_error:'麦克风转写未完成'});
+assert.match(status.textContent,/麦克风转写未完成/);
+show(null,'ended');assert.match(status.textContent,/下方记录/);
+assert.equal(root.children.length,1);
+assert.match(root.children[0].textContent,/记录/);
+show({...call,id:'m2',live_state:'unavailable',live_error:'模型不可用',live_transcripts:[]},'talking',true);
+assert.match(field('manualPrivacy').textContent,/上传至 OpenAI/);
+assert.match(status.textContent,/模型不可用/);
+assert.match(root.children[0].textContent,/暂无/);
+show({...call,id:'m3',mode:'ai'},'idle');
+assert.match(root.children[0].textContent,/等待通话/);
+assert.doesNotMatch(status.textContent,/模型不可用/);
+''')

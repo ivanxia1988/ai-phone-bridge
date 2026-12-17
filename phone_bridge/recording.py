@@ -6,11 +6,11 @@ from pathlib import Path
 class CallRecording:
     """Record received/sent PCM against one monotonic call timeline."""
 
-    def __init__(self, path: Path, rate: int):
+    def __init__(self, path: Path, rate: int, *, manual: bool = False):
         path.mkdir(parents=True, exist_ok=True)
         self.rate = rate
         self.files = {}
-        self.positions = {"remote": 0, "agent": 0}
+        self.positions = {"remote": 0, "local" if manual else "agent": 0}
         for name in self.positions:
             handle = wave.open(str(path / f"{name}.wav"), "wb")
             handle.setnchannels(1)

@@ -12,6 +12,7 @@ from pathlib import Path
 from .credentials import ENV_KEYS, validate_provider, validate_key
 from .audio import Playback, Resampler
 from .live_transcript import LiveTranscript
+from .manual import ManualCall
 from .protocol import validate_number
 from .realtime import Realtime
 from .doubao import DoubaoRealtime, summarize_transcripts, validate_voice, session_config as doubao_config
@@ -41,6 +42,8 @@ class PhoneService:
         self.transport = None
         self.loop = None
         self.current = None
+        self.manual = None
+        self.manual_jobs = set()
         self.monitor_task = None
         self.tasks = {}
         self.provider = os.getenv("PHONE_VOICE_PROVIDER", "openai")
@@ -57,6 +60,10 @@ class PhoneService:
     def received(self, direction, payload):
         self.loop.call_soon_threadsafe(self._receive, direction, payload)
 
+    @property
+    def manual_busy(self):
+        return self.manual is not None and not self.manual.done
+
     def _receive(self, direction, payload):
         if direction == 2:
             message = payload.decode("ascii", errors="replace")
@@ -65,6 +72,8 @@ class PhoneService:
                 self.last_state = time.monotonic()
             self.messages.append((time.monotonic(), message))
             self.messages = self.messages[-100:]
+            if self.manual_busy:
+                self.manual.on_control(message)
             if self.current:
                 call = self.current
                 if message.startswith(("state:", "evt:", "resp:")):
@@ -81,6 +90,8 @@ class PhoneService:
                             (message.startswith("evt:at code=") and message != "evt:at code=0")):
                         call.dial_rejected = True
                 self.current.controls.put_nowait(message)
+        elif direction == 0 and self.manual_busy:
+            self.manual.remote(payload)
         elif direction == 0 and self.current and self.current.audio_ready:
             call = self.current
             rate = call.result["rate"]
@@ -122,8 +133,12 @@ class PhoneService:
                 "voice_credentials_available": self.credentials_available(),
                 "default_voice": (os.getenv("DOUBAO_VOICE", "zh_female_vv_jupiter_bigtts") if self.provider == "doubao" else os.getenv("OPENAI_VOICE", "marin")),
                 "reconnecting": self.reconnecting,
+                "manual_dial_supported": True,
+                "manual_live_supported": True,
+                "manual": self.manual.status() if self.manual else {"state": "idle", "armed": False},
                 "current_call": {**self.current.result, "live_transcripts": self.current.live.snapshot(),
-                                 "elapsed_seconds": self.current.result.get("duration_seconds", round(self.current.seconds(), 2))} if self.current else None}
+                                 "elapsed_seconds": self.current.result.get("duration_seconds", round(self.current.seconds(), 2))} if self.current else
+                                (self.manual.current() if self.manual else None)}
 
     def credentials_available(self):
         if self.provider == "doubao":
@@ -148,6 +163,34 @@ class PhoneService:
 
     async def command(self, request):
         operation = request.get("op")
+        if operation == "manual-hangup":
+            if not self.manual_busy:
+                raise RuntimeError("没有可挂断的人工通话")
+            self.manual.request_hangup(request.get("session_id"))
+            return self.manual.status()
+        if operation == "manual-stop":
+            if self.manual_busy:
+                self.manual.finish()
+            return self.status()["manual"]
+        if self.manual_busy and operation in ("configure", "reconnect", "check-api", "call", "manual-start"):
+            raise RuntimeError("人工通话已准备或进行中，请先退出人工模式")
+        if operation == "manual-start":
+            number = validate_number(request.get("number", ""))
+            if self.current or self.reconnecting:
+                raise RuntimeError("已有通话或连接正在处理")
+            key = request.get("api_key", "")
+            if key != "":
+                key = validate_key(key)
+            await self.refresh()
+            if self.manual_busy or self.current or self.reconnecting or self.closed.is_set():
+                raise RuntimeError("已有通话或连接正在处理")
+            if not self.state.connected or self.state.firmware != 1:
+                raise RuntimeError("未拨号。请先在 iPhone 蓝牙设置连接 ESP32 Phone Bridge")
+            if self.state.active or self.state.setup or self.state.held:
+                raise RuntimeError("手机已有通话，请在拨号前确认手机空闲")
+            call = self.manual = ManualCall(self, ROOT, key, number)
+            await call.dial()
+            return call.status()
         if operation in ("call", "check-api") and request.get("provider", self.provider) != self.provider:
             raise RuntimeError("渠道设置已变化，请重新检测所选渠道")
         if operation == "check-api":
@@ -228,7 +271,7 @@ class PhoneService:
             await self.refresh()
             if revision != self.configuration_revision:
                 raise RuntimeError("渠道设置已变化，请重新检测所选渠道")
-            if self.current or self.reconnecting:
+            if self.current or self.manual_busy or self.reconnecting:
                 raise RuntimeError("已有通话或连接正在处理")
             if not self.state.connected or self.state.firmware != 1:
                 raise RuntimeError("请先让 iPhone 配对并连接 ESP32 Phone Bridge")
@@ -278,6 +321,8 @@ class PhoneService:
                     await self.refresh()
                 except (RuntimeError, OSError):
                     self.last_state = 0
+                    if self.manual_busy:
+                        self.manual.fail("设备没有响应，请在 iPhone 上继续通话。")
 
     async def serve(self):
         import fcntl
@@ -297,6 +342,10 @@ class PhoneService:
             if self.current:
                 self.current.stop.set()
                 await self.tasks[self.current.id]
+            if self.manual_busy:
+                self.manual.finish()
+            if self.manual_jobs:
+                await asyncio.gather(*self.manual_jobs, return_exceptions=True)
         finally:
             if self.monitor_task:
                 self.monitor_task.cancel()
